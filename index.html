@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+  <title>Chill Room – WebXR</title>
+  <style>
+    :root { --bg:#0d1020; --card:#161a30; --line:#2a3050; --txt:#e8ebff; --mute:#8d93b8; --acc:#7c9cff; }
+    * { box-sizing: border-box; }
+    html, body { margin:0; height:100%; background:var(--bg); color:var(--txt);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden; }
+    canvas { display:block; }
+    #menu { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+      background:radial-gradient(ellipse at top, rgba(40,50,100,.55), rgba(13,16,32,.92)); z-index:10; }
+    #menu.hidden { display:none; }
+    .card { width:min(440px, 92vw); background:var(--card); border:1px solid var(--line);
+      border-radius:20px; padding:28px; box-shadow:0 20px 60px rgba(0,0,0,.5); }
+    h1 { margin:0 0 4px; font-size:28px; letter-spacing:.5px; }
+    .sub { margin:0 0 22px; color:var(--mute); font-size:15px; }
+    label { display:block; font-size:13px; color:var(--mute); margin:14px 0 6px; }
+    input { width:100%; padding:14px 16px; font-size:18px; border-radius:12px; border:1px solid var(--line);
+      background:#0f1226; color:var(--txt); outline:none; }
+    input:focus { border-color:var(--acc); }
+    #codeInput { text-transform:uppercase; letter-spacing:6px; text-align:center; font-weight:700; }
+    .colors { display:flex; gap:10px; flex-wrap:wrap; }
+    .colors button { width:40px; height:40px; border-radius:50%; border:3px solid transparent; cursor:pointer; padding:0; }
+    .colors button.sel { border-color:#fff; }
+    .btn { width:100%; padding:16px; margin-top:12px; font-size:18px; font-weight:600; border-radius:14px;
+      border:none; cursor:pointer; background:var(--acc); color:#0b0e1c; }
+    .btn.secondary { background:#252b4a; color:var(--txt); }
+    .btn:disabled { opacity:.45; cursor:default; }
+    .row { display:flex; gap:10px; } .row > * { flex:1; }
+    .divider { text-align:center; color:var(--mute); margin:18px 0 4px; font-size:13px; }
+    .bigcode { font-size:52px; font-weight:800; letter-spacing:10px; text-align:center; margin:6px 0 2px; color:#fff; }
+    #status { margin-top:14px; min-height:20px; color:#ffcf7c; font-size:14px; text-align:center; }
+    #people { list-style:none; padding:0; margin:8px 0 0; }
+    #people li { display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--line); }
+    #people .dot { width:14px; height:14px; border-radius:50%; }
+    .hint { color:var(--mute); font-size:14px; line-height:1.45; margin-top:12px; }
+    .hidden { display:none !important; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+  <div id="menu">
+    <div class="card">
+      <!-- Start -->
+      <div id="start">
+        <h1>🛋️ Chill Room</h1>
+        <p class="sub">Bis zu 5 Leute, ein Raum, einfach abhängen.</p>
+        <label for="name">Dein Name</label>
+        <input id="name" maxlength="16" placeholder="Name" autocomplete="off" />
+        <label>Avatar-Farbe</label>
+        <div class="colors" id="colors"></div>
+        <button class="btn" id="btnHost">Raum erstellen (Host)</button>
+        <div class="divider">oder beitreten</div>
+        <div class="row">
+          <input id="codeInput" maxlength="5" placeholder="CODE" autocomplete="off" />
+          <button class="btn secondary" id="btnJoin" style="margin-top:0">Beitreten</button>
+        </div>
+      </div>
+      <!-- Lobby -->
+      <div id="lobby" class="hidden">
+        <p class="sub" style="text-align:center;margin:0">Raum-Code</p>
+        <div class="bigcode" id="lobbyCode">-----</div>
+        <ul id="people"></ul>
+        <p class="hint" id="enterHint"></p>
+        <button class="btn" id="btnEnter">Start</button>
+        <div class="row">
+          <button class="btn secondary" id="btnMic">🎤 Mikro an</button>
+          <button class="btn secondary" id="btnLeave">Verlassen</button>
+        </div>
+      </div>
+      <div id="status"></div>
+    </div>
+  </div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
