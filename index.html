@@ -1,0 +1,1162 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+  <title>Chill Room – WebXR</title>
+  <style>
+    :root { --bg:#0d1020; --card:#161a30; --line:#2a3050; --txt:#e8ebff; --mute:#8d93b8; --acc:#7c9cff; }
+    * { box-sizing: border-box; }
+    html, body { margin:0; height:100%; background:var(--bg); color:var(--txt);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden; }
+    canvas { display:block; }
+    #menu { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+      background:radial-gradient(ellipse at top, rgba(40,50,100,.55), rgba(13,16,32,.92)); z-index:10; }
+    #menu.hidden { display:none; }
+    .card { width:min(440px, 92vw); background:var(--card); border:1px solid var(--line);
+      border-radius:20px; padding:28px; box-shadow:0 20px 60px rgba(0,0,0,.5); }
+    h1 { margin:0 0 4px; font-size:28px; letter-spacing:.5px; }
+    .sub { margin:0 0 22px; color:var(--mute); font-size:15px; }
+    label { display:block; font-size:13px; color:var(--mute); margin:14px 0 6px; }
+    input { width:100%; padding:14px 16px; font-size:18px; border-radius:12px; border:1px solid var(--line);
+      background:#0f1226; color:var(--txt); outline:none; }
+    input:focus { border-color:var(--acc); }
+    #codeInput { text-transform:uppercase; letter-spacing:6px; text-align:center; font-weight:700; }
+    .colors { display:flex; gap:10px; flex-wrap:wrap; }
+    .colors button { width:40px; height:40px; border-radius:50%; border:3px solid transparent; cursor:pointer; padding:0; }
+    .colors button.sel { border-color:#fff; }
+    .btn { width:100%; padding:16px; margin-top:12px; font-size:18px; font-weight:600; border-radius:14px;
+      border:none; cursor:pointer; background:var(--acc); color:#0b0e1c; }
+    .btn.secondary { background:#252b4a; color:var(--txt); }
+    .btn:disabled { opacity:.45; cursor:default; }
+    .row { display:flex; gap:10px; } .row > * { flex:1; }
+    .divider { text-align:center; color:var(--mute); margin:18px 0 4px; font-size:13px; }
+    .bigcode { font-size:52px; font-weight:800; letter-spacing:10px; text-align:center; margin:6px 0 2px; color:#fff; }
+    #status { margin-top:14px; min-height:20px; color:#ffcf7c; font-size:14px; text-align:center; }
+    #people { list-style:none; padding:0; margin:8px 0 0; }
+    #people li { display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--line); }
+    #people .dot { width:14px; height:14px; border-radius:50%; }
+    .hint { color:var(--mute); font-size:14px; line-height:1.45; margin-top:12px; }
+    .hidden { display:none !important; }
+  </style>
+  <script>
+    // Show any loading/runtime error on screen (otherwise buttons just look dead)
+    (function () {
+      function show(msg) { var s = document.getElementById('status'); if (s) s.textContent = '⚠️ ' + msg; }
+      window.addEventListener('error', function (e) { show(e.message || 'Skriptfehler'); });
+      window.addEventListener('unhandledrejection', function (e) { show((e.reason && e.reason.message) || String(e.reason)); });
+      setTimeout(function () {
+        if (!window.__chillReady) show('Spiel lädt nicht. Bitte über https (GitHub Pages) öffnen, Internet & Adblocker prüfen, Seite neu laden.');
+      }, 20000);
+    })();
+  </script>
+</head>
+<body>
+  <div id="menu">
+    <div class="card">
+      <!-- Start -->
+      <div id="start">
+        <h1>🛋️ Chill Room</h1>
+        <p class="sub">Bis zu 5 Leute, ein Raum, einfach abhängen.</p>
+        <label for="name">Dein Name</label>
+        <input id="name" maxlength="16" placeholder="Name" autocomplete="off" />
+        <label>Avatar-Farbe</label>
+        <div class="colors" id="colors"></div>
+        <button class="btn" id="btnHost" disabled>Raum erstellen (Host)</button>
+        <div class="divider">oder beitreten</div>
+        <div class="row">
+          <input id="codeInput" maxlength="5" placeholder="CODE" autocomplete="off" />
+          <button class="btn secondary" id="btnJoin" style="margin-top:0" disabled>Beitreten</button>
+        </div>
+      </div>
+      <!-- Lobby -->
+      <div id="lobby" class="hidden">
+        <p class="sub" style="text-align:center;margin:0">Raum-Code</p>
+        <div class="bigcode" id="lobbyCode">-----</div>
+        <ul id="people"></ul>
+        <p class="hint" id="enterHint"></p>
+        <button class="btn" id="btnEnter">Start</button>
+        <div class="row">
+          <button class="btn secondary" id="btnMic">🎤 Mikro an</button>
+          <button class="btn secondary" id="btnLeave">Verlassen</button>
+        </div>
+      </div>
+      <div id="status">Lädt …</div>
+    </div>
+  </div>
+  <script type="module">
+// Chill Room – WebXR social space for Meta Quest Browser
+// Host: passthrough (immersive-ar) + room mesh from Quest Space Setup
+// Guests: immersive-vr inside the host's scanned room
+// Networking: PeerJS (WebRTC). Data via host (star), voice peer-to-peer (full mesh).
+const setBoot = (t) => { const el = document.querySelector('#status'); if (el) el.textContent = t; };
+async function importFirst(urls) {
+  let err;
+  for (const u of urls) { try { return await import(u); } catch (e) { err = e; } }
+  throw err;
+}
+function loadScript(url) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = url; s.onload = res; s.onerror = () => rej(new Error('Laden fehlgeschlagen: ' + url));
+    document.head.appendChild(s);
+  });
+}
+setBoot('Lade 3D-Engine …');
+const THREE = await importFirst([
+  'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js',
+  'https://unpkg.com/three@0.170.0/build/three.module.js',
+  'https://esm.sh/three@0.170.0',
+]);
+setBoot('Lade Netzwerk …');
+if (!window.Peer) {
+  for (const u of [
+    'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js',
+    'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js',
+  ]) { try { await loadScript(u); if (window.Peer) break; } catch { /* next */ } }
+}
+if (!window.Peer) throw new Error('PeerJS konnte nicht geladen werden (Internet/Adblocker prüfen).');
+const Peer = window.Peer;
+setBoot('');
+
+const MAX_PLAYERS = 5;
+const PREFIX = 'chillroom-v1-';
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const COLORS = ['#ff7a7a', '#ffb86b', '#ffe066', '#7ee081', '#6ee7e0', '#7c9cff', '#b88cff', '#ff8ad8'];
+const PEER_OPTS = { debug: 1 };
+
+// ---------------------------------------------------------------- UI
+const $ = (s) => document.querySelector(s);
+const ui = {
+  menu: $('#menu'), start: $('#start'), lobby: $('#lobby'), name: $('#name'), colors: $('#colors'),
+  code: $('#codeInput'), host: $('#btnHost'), join: $('#btnJoin'), lobbyCode: $('#lobbyCode'),
+  people: $('#people'), hint: $('#enterHint'), enter: $('#btnEnter'), mic: $('#btnMic'),
+  leave: $('#btnLeave'), status: $('#status'),
+};
+
+const store = {
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+
+let myName = store.get('cr-name', '');
+let myColor = store.get('cr-color', COLORS[Math.floor(Math.random() * COLORS.length)]);
+if (!/^#[0-9a-f]{6}$/i.test(myColor)) myColor = COLORS[0];
+ui.name.value = myName;
+
+COLORS.forEach((c) => {
+  const b = document.createElement('button');
+  b.style.background = c;
+  if (c === myColor) b.classList.add('sel');
+  b.onclick = () => {
+    myColor = c; store.set('cr-color', c);
+    ui.colors.querySelectorAll('button').forEach((x) => x.classList.remove('sel'));
+    b.classList.add('sel');
+  };
+  ui.colors.appendChild(b);
+});
+
+function setStatus(t) { ui.status.textContent = t || ''; }
+const cleanName = (n) => String(n || 'Gast').replace(/[<>]/g, '').slice(0, 16) || 'Gast';
+const cleanColor = (c) => (/^#[0-9a-f]{6}$/i.test(c) ? c : '#cccccc');
+function readName() {
+  myName = cleanName(ui.name.value.trim() || 'Gast');
+  store.set('cr-name', myName);
+}
+function makeCode() {
+  let s = '';
+  for (let i = 0; i < 5; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+  return s;
+}
+
+// ---------------------------------------------------------------- Three.js
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const VR_BG = new THREE.Color(0x0d1020);
+scene.background = VR_BG;
+scene.fog = new THREE.Fog(0x0d1020, 12, 40);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 200);
+camera.rotation.order = 'YXZ';
+camera.position.set(0, 1.6, 0);
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig);
+
+const listener = new THREE.AudioListener();
+camera.add(listener);
+
+scene.add(new THREE.HemisphereLight(0xc8d8ff, 0x6a6070, 1.3));
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+const sun = new THREE.DirectionalLight(0xfff0dd, 1.2);
+sun.position.set(2, 5, 3);
+scene.add(sun);
+
+// Fallback environment (until the scan arrives)
+const envGroup = new THREE.Group();
+const grid = new THREE.GridHelper(20, 40, 0x3a4270, 0x22274a);
+envGroup.add(grid);
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(30, 48),
+  new THREE.MeshStandardMaterial({ color: 0x14182c, roughness: 1 }),
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.02;
+envGroup.add(ground);
+scene.add(envGroup);
+
+const roomGroup = new THREE.Group();
+scene.add(roomGroup);
+const avatarGroup = new THREE.Group();
+scene.add(avatarGroup);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// Controllers / hands
+const grips = [0, 1].map((i) => {
+  const g = renderer.xr.getControllerGrip(i);
+  g.userData.hand = null;
+  g.addEventListener('connected', (e) => { g.userData.hand = e.data.handedness; });
+  g.addEventListener('disconnected', () => { g.userData.hand = null; });
+  rig.add(g);
+  return g;
+});
+const gripFor = (h) => grips.find((g) => g.userData.hand === h && g.visible);
+
+function makeHandMesh(color) {
+  const m = new THREE.Mesh(
+    new THREE.SphereGeometry(0.045, 20, 14),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.5 }),
+  );
+  m.scale.set(1, 0.65, 1.35);
+  return m;
+}
+const selfHands = grips.map((g) => { const h = makeHandMesh(myColor); g.add(h); return h; });
+
+// Wrist panel (room code, people, mic)
+const wristCanvas = document.createElement('canvas');
+wristCanvas.width = 512; wristCanvas.height = 256;
+const wristTex = new THREE.CanvasTexture(wristCanvas);
+wristTex.colorSpace = THREE.SRGBColorSpace;
+const wrist = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.16, 0.08),
+  new THREE.MeshBasicMaterial({ map: wristTex, transparent: true, depthTest: false }),
+);
+wrist.renderOrder = 10;
+wrist.position.set(0, 0.07, 0.06);
+wrist.rotation.x = -Math.PI / 3;
+let wristDirty = true;
+
+function drawWrist() {
+  const c = wristCanvas.getContext('2d');
+  c.clearRect(0, 0, 512, 256);
+  c.fillStyle = 'rgba(16,20,40,0.88)';
+  roundRect(c, 0, 0, 512, 256, 36); c.fill();
+  c.fillStyle = '#8d93b8'; c.font = '600 30px system-ui'; c.fillText('Raum', 32, 56);
+  c.fillStyle = '#ffffff'; c.font = '800 78px system-ui'; c.fillText(roomCode || '-----', 32, 140);
+  c.fillStyle = '#e8ebff'; c.font = '600 34px system-ui';
+  c.fillText(`👥 ${roster.size}/${MAX_PLAYERS}`, 32, 214);
+  c.fillText(micEnabled() ? '🎤 an' : '🔇 aus', 300, 214);
+  wristTex.needsUpdate = true;
+  wristDirty = false;
+}
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+
+// In-headset status panel (in front of you, slightly below eye level)
+const hudCanvas = document.createElement('canvas');
+hudCanvas.width = 1024; hudCanvas.height = 400;
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+hudTex.colorSpace = THREE.SRGBColorSpace;
+const hud = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.56, 0.22),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false, depthWrite: false }),
+);
+hud.renderOrder = 20;
+hud.position.set(0, -0.2, -0.9);
+hud.rotation.x = 0.2;
+hud.visible = false;
+camera.add(hud);
+let hudDirty = true, hudShowUntil = 0;
+function showHudFor(ms) { hudShowUntil = performance.now() + ms; hudDirty = true; }
+
+function hudLines() {
+  if (role === 'host') {
+    const f = scanInfo.features;
+    const access = !f.length ? 'unbekannt'
+      : (f.includes('mesh-detection') || f.includes('plane-detection')) ? 'erlaubt ✅' : 'NICHT erlaubt ❌';
+    const parts = scanPayload ? scanPayload.meshes.length : 0;
+    return [
+      scanPayload ? `✅ Raumscan aktiv: ${parts} Teile` : '⏳ Suche Raumscan …',
+      `3D-Mesh: ${scanInfo.meshes}   Flächen: ${scanInfo.planes}   Raumdaten: ${access}`,
+      scanPayload ? `An ${conns.size} Gäste gesendet  ·  Raum ${roomCode}` : (scanInfo.capture || 'Falls nichts kommt: B drücken = Raum scannen'),
+      'Y: Scan zeigen/verstecken   B: Raum neu scannen   X: Mikro',
+    ];
+  }
+  return [
+    roomCenter ? '✅ Raum des Hosts geladen' : '⏳ Warte auf Raumscan vom Host …',
+    `Raum ${roomCode}  ·  ${roster.size}/${MAX_PLAYERS} Personen`,
+    'Linker Stick: laufen   Rechter Stick: drehen',
+    'A: in die Raummitte   X: Mikro',
+  ];
+}
+function drawHud() {
+  const c = hudCanvas.getContext('2d');
+  c.clearRect(0, 0, 1024, 400);
+  c.fillStyle = 'rgba(14,18,38,0.86)';
+  roundRect(c, 0, 0, 1024, 400, 44); c.fill();
+  const lines = hudLines();
+  c.fillStyle = '#ffffff'; c.font = '700 60px system-ui'; c.fillText(lines[0], 44, 92, 940);
+  c.fillStyle = '#c9cff0'; c.font = '500 38px system-ui';
+  c.fillText(lines[1], 44, 176, 940);
+  c.fillText(lines[2], 44, 246, 940);
+  c.fillStyle = '#8d93b8'; c.font = '500 34px system-ui'; c.fillText(lines[3], 44, 340, 940);
+  hudTex.needsUpdate = true;
+  hudDirty = false;
+}
+function updateHud(now) {
+  if (!renderer.xr.isPresenting) { hud.visible = false; return; }
+  const waiting = role === 'host' ? !scanPayload : !roomCenter;
+  hud.visible = waiting || now < hudShowUntil;
+  if (hud.visible && hudDirty) drawHud();
+}
+
+// ---------------------------------------------------------------- Avatars
+function makeNameTag(name, color) {
+  const cv = document.createElement('canvas');
+  cv.width = 512; cv.height = 128;
+  const c = cv.getContext('2d');
+  c.fillStyle = 'rgba(12,14,30,0.75)';
+  roundRect(c, 4, 14, 504, 100, 50); c.fill();
+  c.fillStyle = color; c.beginPath(); c.arc(64, 64, 22, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#fff'; c.font = '700 54px system-ui'; c.textBaseline = 'middle';
+  c.fillText(name, 104, 66, 380);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false }));
+  s.scale.set(0.44, 0.11, 1);
+  return s;
+}
+
+const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
+
+class Avatar {
+  constructor(id, name, color) {
+    this.id = id;
+    this.root = new THREE.Group();
+    avatarGroup.add(this.root);
+    const skin = new THREE.MeshStandardMaterial({ color, roughness: 0.55 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x10131f, roughness: 0.2, metalness: 0.5 });
+    const glow = new THREE.MeshBasicMaterial({ color: 0xdff6ff });
+
+    this.head = new THREE.Group();
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.12, 32, 24), skin);
+    skull.scale.set(1, 1.12, 1);
+    const visor = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.11, 8, 16), dark);
+    visor.rotation.z = Math.PI / 2;
+    visor.scale.set(1, 1, 0.55);
+    visor.position.set(0, 0.025, -0.1);
+    const eyeGeo = new THREE.SphereGeometry(0.014, 12, 8);
+    const eyeL = new THREE.Mesh(eyeGeo, glow); eyeL.position.set(-0.035, 0.03, -0.125);
+    const eyeR = new THREE.Mesh(eyeGeo, glow); eyeR.position.set(0.035, 0.03, -0.125);
+    this.mouth = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.008, 0.01), dark);
+    this.mouth.position.set(0, -0.055, -0.115);
+    this.head.add(skull, visor, eyeL, eyeR, this.mouth);
+
+    this.body = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.32, 8, 16), skin);
+    this.hands = { left: makeHandMesh(color), right: makeHandMesh(color) };
+    this.tag = makeNameTag(name, color);
+    this.root.add(this.head, this.body, this.hands.left, this.hands.right, this.tag);
+
+    this.t = {
+      hp: new THREE.Vector3(0, 1.6, 0), hq: new THREE.Quaternion(),
+      left: null, right: null, k: 0,
+    };
+    this.hasState = false;
+    this.k = 0;
+    this.root.visible = false;
+  }
+
+  setTarget(m) {
+    if (!m.h) return;
+    this.t.hp.set(m.h[0], m.h[1], m.h[2]);
+    this.t.hq.set(m.h[3], m.h[4], m.h[5], m.h[6]);
+    for (const side of ['left', 'right']) {
+      const a = m[side === 'left' ? 'l' : 'r'];
+      if (a && a.length === 7) {
+        this.t[side] = this.t[side] || { p: new THREE.Vector3(), q: new THREE.Quaternion() };
+        this.t[side].p.set(a[0], a[1], a[2]);
+        this.t[side].q.set(a[3], a[4], a[5], a[6]);
+      } else this.t[side] = null;
+    }
+    this.t.k = Number(m.k) || 0;
+    if (!this.hasState) {
+      this.head.position.copy(this.t.hp);
+      this.head.quaternion.copy(this.t.hq);
+      this.hasState = true;
+      this.root.visible = true;
+    }
+  }
+
+  update(dt) {
+    if (!this.hasState) return;
+    const a = 1 - Math.exp(-dt * 14);
+    this.head.position.lerp(this.t.hp, a);
+    this.head.quaternion.slerp(this.t.hq, a);
+
+    _e.setFromQuaternion(this.head.quaternion, 'YXZ');
+    _q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, _e.y);
+    _v.set(0, -0.48, 0.06).applyQuaternion(_q);
+    this.body.position.copy(this.head.position).add(_v);
+    this.body.quaternion.copy(_q);
+
+    for (const side of ['left', 'right']) {
+      const h = this.hands[side], t = this.t[side];
+      if (t) {
+        if (!h.visible) { h.position.copy(t.p); h.quaternion.copy(t.q); }
+        h.visible = true;
+        h.position.lerp(t.p, a);
+        h.quaternion.slerp(t.q, a);
+      } else h.visible = false;
+    }
+
+    this.k += (this.t.k - this.k) * Math.min(1, dt * 20);
+    this.mouth.scale.set(1, 1 + Math.min(this.k * 60, 4), 1);
+    this.tag.position.copy(this.head.position).add(_v.set(0, 0.3, 0));
+  }
+
+  setStream(stream) {
+    this.clearAudio();
+    // Chromium needs the remote stream attached to a media element for WebAudio to receive it
+    this.audioEl = new Audio();
+    this.audioEl.srcObject = stream;
+    this.audioEl.muted = true;
+    this.audioEl.play().catch(() => {});
+    this.audio = new THREE.PositionalAudio(listener);
+    this.audio.setMediaStreamSource(stream);
+    this.audio.setRefDistance(1.2);
+    this.audio.setRolloffFactor(1.1);
+    this.audio.setDistanceModel('inverse');
+    this.head.add(this.audio);
+  }
+
+  clearAudio() {
+    if (this.audio) { try { this.audio.disconnect(); } catch { /* */ } this.head.remove(this.audio); this.audio = null; }
+    if (this.audioEl) { this.audioEl.srcObject = null; this.audioEl = null; }
+  }
+
+  dispose() {
+    this.clearAudio();
+    avatarGroup.remove(this.root);
+    this.root.traverse((o) => {
+      o.geometry?.dispose();
+      if (o.material) { o.material.map?.dispose(); o.material.dispose(); }
+    });
+  }
+}
+
+// ---------------------------------------------------------------- Audio / mic
+let localStream = null, micTrackReal = false, analyser = null, talkBuf = null, talkLevel = 0;
+
+async function initMedia() {
+  if (localStream) return;
+  const ctx = THREE.AudioContext.getContext();
+  ctx.resume().catch(() => {});
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('no mediaDevices');
+    setStatus('Bitte Mikrofon-Zugriff erlauben …');
+    localStream = await Promise.race([
+      navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('mic timeout')), 15000)),
+    ]);
+    setStatus('');
+    micTrackReal = true;
+    const src = ctx.createMediaStreamSource(localStream);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    talkBuf = new Float32Array(analyser.fftSize);
+    src.connect(analyser);
+  } catch {
+    // No mic: send a silent stream so calls still work (listen-only)
+    localStream = ctx.createMediaStreamDestination().stream;
+    micTrackReal = false;
+    setStatus('Kein Mikrofon-Zugriff – du kannst nur zuhören.');
+  }
+  updateMicButton();
+}
+function micEnabled() {
+  if (!localStream || !micTrackReal) return false;
+  return localStream.getAudioTracks().some((t) => t.enabled);
+}
+function toggleMic() {
+  if (!localStream || !micTrackReal) return;
+  const on = !micEnabled();
+  localStream.getAudioTracks().forEach((t) => { t.enabled = on; });
+  updateMicButton();
+  wristDirty = true;
+}
+function updateMicButton() {
+  ui.mic.textContent = micEnabled() ? '🎤 Mikro an' : '🔇 Mikro aus';
+  ui.mic.disabled = !micTrackReal;
+}
+function updateTalk() {
+  if (!analyser || !micEnabled()) { talkLevel = 0; return; }
+  analyser.getFloatTimeDomainData(talkBuf);
+  let s = 0;
+  for (let i = 0; i < talkBuf.length; i++) s += talkBuf[i] * talkBuf[i];
+  talkLevel = Math.sqrt(s / talkBuf.length);
+}
+
+// ---------------------------------------------------------------- Networking
+let peer = null, role = null, myId = null, roomCode = null, hostConn = null;
+const conns = new Map();     // host only: guestId -> DataConnection
+const roster = new Map();    // id -> { name, color }
+const avatars = new Map();   // id -> Avatar
+const calls = new Map();     // id -> MediaConnection
+const streams = new Map();   // id -> MediaStream
+let scanPayload = null;
+
+function ensureAvatar(id) {
+  if (id === myId || avatars.has(id)) return;
+  const r = roster.get(id);
+  if (!r) return;
+  const av = new Avatar(id, r.name, r.color);
+  avatars.set(id, av);
+  if (streams.has(id)) av.setStream(streams.get(id));
+}
+function removePeer(id) {
+  avatars.get(id)?.dispose();
+  avatars.delete(id);
+  roster.delete(id);
+  calls.get(id)?.close();
+  calls.delete(id);
+  streams.delete(id);
+  updatePeopleUI();
+}
+function applyState(m) { avatars.get(m.id)?.setTarget(m); }
+
+function broadcast(msg, exceptId) {
+  for (const [id, c] of conns) if (id !== exceptId && c.open) c.send(msg);
+}
+
+// Voice: newest guest calls everyone already in the room
+function callPeer(id) {
+  if (calls.has(id) || id === myId) return;
+  setupCall(id, peer.call(id, localStream));
+}
+function answerCall(call) {
+  call.answer(localStream);
+  setupCall(call.peer, call);
+}
+function setupCall(id, call) {
+  const old = calls.get(id);
+  if (old && old !== call) old.close();
+  calls.set(id, call);
+  call.on('stream', (s) => {
+    streams.set(id, s);
+    avatars.get(id)?.setStream(s);
+  });
+  call.on('close', () => { if (calls.get(id) === call) calls.delete(id); });
+  call.on('error', () => { if (calls.get(id) === call) calls.delete(id); });
+}
+
+function newPeer(id) {
+  const p = id ? new Peer(id, PEER_OPTS) : new Peer(PEER_OPTS);
+  p.on('call', answerCall);
+  p.on('disconnected', () => { if (!p.destroyed) p.reconnect(); });
+  return p;
+}
+
+// --- Host
+function resetStartButtons() { ui.host.disabled = ui.join.disabled = false; }
+
+async function startHost(attempt = 0) {
+  if (role) return;
+  readName();
+  ui.host.disabled = ui.join.disabled = true;
+  try {
+    await initMedia();
+  } catch (e) { /* listen-only fallback already handled */ }
+  setStatus('Erstelle Raum …');
+  const code = makeCode();
+  const p = newPeer(PREFIX + code);
+  peer = p;
+  const timer = setTimeout(() => {
+    if (role || peer !== p) return;
+    p.destroy(); peer = null;
+    setStatus('Server nicht erreichbar – Internet prüfen und nochmal versuchen.');
+    resetStartButtons();
+  }, 15000);
+  p.on('open', (id) => {
+    clearTimeout(timer);
+    role = 'host'; myId = id; roomCode = code;
+    roster.set(id, { name: myName, color: myColor });
+    showLobby();
+  });
+  p.on('error', (err) => {
+    if (role) { setStatus('Netzwerkfehler: ' + err.type); return; }
+    clearTimeout(timer);
+    p.destroy(); if (peer === p) peer = null;
+    if (err.type === 'unavailable-id' && attempt < 5) { startHost(attempt + 1); return; }
+    setStatus('Raum konnte nicht erstellt werden: ' + (err.type || err.message));
+    resetStartButtons();
+  });
+  p.on('connection', hostHandleConn);
+}
+
+function hostHandleConn(conn) {
+  conn.on('data', (m) => {
+    if (!m || typeof m !== 'object') return;
+    if (m.t === 'hello') {
+      if (conns.has(conn.peer)) return;
+      if (conns.size >= MAX_PLAYERS - 1) {
+        conn.send({ t: 'full' });
+        setTimeout(() => conn.close(), 600);
+        return;
+      }
+      conns.set(conn.peer, conn);
+      roster.set(conn.peer, { name: cleanName(m.name), color: cleanColor(m.color) });
+      conn.send({
+        t: 'welcome', code: roomCode,
+        peers: [...roster].map(([id, v]) => ({ id, name: v.name, color: v.color })),
+      });
+      broadcast({ t: 'join', id: conn.peer, ...roster.get(conn.peer) }, conn.peer);
+      ensureAvatar(conn.peer);
+      if (scanPayload) conn.send(scanPayload);
+      updatePeopleUI();
+    } else if (m.t === 's') {
+      if (!conns.has(conn.peer)) return;
+      m.id = conn.peer;
+      applyState(m);
+      broadcast(m, conn.peer);
+    }
+  });
+  const drop = () => {
+    if (!conns.has(conn.peer)) return;
+    conns.delete(conn.peer);
+    removePeer(conn.peer);
+    broadcast({ t: 'leave', id: conn.peer });
+  };
+  conn.on('close', drop);
+  conn.on('error', drop);
+}
+
+// --- Guest
+async function startJoin() {
+  readName();
+  const code = ui.code.value.trim().toUpperCase();
+  if (code.length !== 5) { setStatus('Bitte den 5-stelligen Code eingeben.'); return; }
+  if (role) return;
+  ui.host.disabled = ui.join.disabled = true;
+  try { await initMedia(); } catch { /* listen-only */ }
+  setStatus('Verbinde mit Raum ' + code + ' …');
+  const p = newPeer();
+  peer = p;
+  let timer = 0;
+  const fail = (t) => {
+    clearTimeout(timer);
+    if (role) { setStatus(t); return; }
+    setStatus(t);
+    hostConn = null;
+    p.destroy(); if (peer === p) peer = null;
+    resetStartButtons();
+  };
+  timer = setTimeout(() => fail('Keine Antwort – Code prüfen oder Host neu starten lassen.'), 15000);
+  p.on('open', (id) => {
+    myId = id;
+    const c = p.connect(PREFIX + code, { reliable: true });
+    hostConn = c;
+    c.on('open', () => c.send({ t: 'hello', name: myName, color: myColor }));
+    c.on('data', (m) => guestData(m, code, timer));
+    c.on('close', () => {
+      if (role === 'guest') { setStatus('Verbindung zum Host verloren.'); showMenu(); }
+    });
+  });
+  p.on('error', (err) => {
+    if (err.type === 'peer-unavailable') {
+      // Also fires when a voice call to a peer fails – only fatal while still joining
+      if (!role) fail('Raum „' + code + '“ nicht gefunden.');
+    } else if (!role) fail('Netzwerkfehler: ' + (err.type || err.message));
+  });
+}
+
+function guestData(m, code, timer) {
+  if (!m || typeof m !== 'object') return;
+  switch (m.t) {
+    case 'welcome':
+      clearTimeout(timer);
+      role = 'guest'; roomCode = code;
+      for (const p of m.peers || []) roster.set(p.id, { name: cleanName(p.name), color: cleanColor(p.color) });
+      roster.set(myId, { name: myName, color: myColor });
+      for (const id of roster.keys()) { ensureAvatar(id); callPeer(id); }
+      showLobby();
+      break;
+    case 'join':
+      roster.set(m.id, { name: cleanName(m.name), color: cleanColor(m.color) });
+      ensureAvatar(m.id);
+      updatePeopleUI();
+      break;
+    case 'leave': removePeer(m.id); break;
+    case 's': applyState(m); break;
+    case 'scan': buildRoom(m); break;
+    case 'full': clearTimeout(timer); setStatus(`Raum ist voll (max. ${MAX_PLAYERS}).`); hostConn = null; peer?.destroy(); peer = null; resetStartButtons(); break;
+    default: break;
+  }
+}
+
+// --- Pose sync
+const r3 = (n) => Math.round(n * 1000) / 1000;
+function poseArr(o) {
+  o.getWorldPosition(_v); o.getWorldQuaternion(_q);
+  return [r3(_v.x), r3(_v.y), r3(_v.z), r3(_q.x), r3(_q.y), r3(_q.z), r3(_q.w)];
+}
+function sendState() {
+  const l = renderer.xr.isPresenting ? gripFor('left') : null;
+  const r = renderer.xr.isPresenting ? gripFor('right') : null;
+  const msg = { t: 's', id: myId, h: poseArr(camera), l: l ? poseArr(l) : 0, r: r ? poseArr(r) : 0, k: r3(talkLevel) };
+  if (role === 'host') broadcast(msg);
+  else if (hostConn?.open) hostConn.send(msg);
+}
+
+// ---------------------------------------------------------------- Room scan
+const LABEL_COLORS = {
+  floor: 0x9a7655, ceiling: 0xe4e0d8, wall: 0xb9c6d8, table: 0xc08a5a, couch: 0x6f86c9,
+  bed: 0x9d8ed6, screen: 0x222833, window: 0x9fd7ff, door: 0x8a6b4f, storage: 0xa98f72,
+  lamp: 0xffe6a8, plant: 0x6fbf73, 'wall art': 0xff9f80, other: 0xa0a6b8,
+};
+let roomCenter = null;
+
+function toF32(b) {
+  if (b instanceof ArrayBuffer) return new Float32Array(b);
+  if (ArrayBuffer.isView(b)) return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+  return new Float32Array(b || []);
+}
+function toU32(b) {
+  if (b instanceof ArrayBuffer) return new Uint32Array(b);
+  if (ArrayBuffer.isView(b)) return new Uint32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+  return new Uint32Array(b || []);
+}
+
+function clearRoom() {
+  for (const c of [...roomGroup.children]) {
+    roomGroup.remove(c);
+    c.geometry?.dispose(); c.material?.dispose();
+  }
+}
+
+function buildRoom(payload) {
+  clearRoom();
+  const isHost = role === 'host';
+  const tmpN = new THREE.Vector3();
+  for (const m of payload.meshes || []) {
+    const pos = toF32(m.p), idx = toU32(m.i);
+    if (pos.length < 9 || idx.length < 3) continue;
+    let geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    let mat;
+    if (isHost) {
+      const lc = LABEL_COLORS[String(m.l || '').toLowerCase()];
+      mat = new THREE.MeshBasicMaterial({
+        color: lc !== undefined && String(m.l).toLowerCase() !== 'other' ? lc : 0x7cc8ff,
+        wireframe: true, transparent: true, opacity: 0.45, depthWrite: false,
+      });
+    } else {
+      geo = geo.toNonIndexed();
+      geo.computeVertexNormals();
+      const label = String(m.l || '').toLowerCase();
+      const fixed = LABEL_COLORS[label];
+      const n = geo.attributes.normal, p = geo.attributes.position;
+      const col = new Float32Array(p.count * 3);
+      const c = new THREE.Color();
+      for (let i = 0; i < p.count; i++) {
+        if (fixed !== undefined && label !== 'other') c.setHex(fixed);
+        else {
+          tmpN.fromBufferAttribute(n, i);
+          // Normals of scanned meshes can point either way -> decide floor/ceiling by height
+          if (Math.abs(tmpN.y) > 0.75) c.setHex(p.getY(i) < 1.2 ? LABEL_COLORS.floor : LABEL_COLORS.ceiling);
+          else c.setHex(LABEL_COLORS.wall);
+          const h = THREE.MathUtils.clamp(p.getY(i) / 2.6, 0, 1);
+          c.offsetHSL(0, 0, (h - 0.5) * 0.08);
+        }
+        col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, side: THREE.DoubleSide });
+    }
+    roomGroup.add(new THREE.Mesh(geo, mat));
+  }
+  const box = new THREE.Box3().setFromObject(roomGroup);
+  const hadRoom = !!roomCenter;
+  roomCenter = box.isEmpty() ? null : box.getCenter(new THREE.Vector3()).setY(0);
+  if (!isHost) {
+    grid.visible = !roomCenter;
+    if (roomCenter && !hadRoom) pendingRecenter = true;
+    setStatus(roomCenter ? `Raumscan empfangen (${payload.meshes.length} Teile).` : '');
+  } else {
+    roomGroup.visible = hostShowMesh;
+  }
+  showHudFor(8000);
+  updateLobbyHint();
+}
+
+// Host side: read meshes (or planes as fallback) from WebXR every frame
+const scanCache = new Map(); // XRMesh|XRPlane -> lastChangedTime
+let scanDirtyAt = 0, arStartedAt = 0, captureRequested = false, hostShowMesh = true, isAR = false;
+const scanInfo = { meshes: 0, planes: 0, features: [], capture: '' };
+
+function collectScan(frame, ref, now) {
+  const meshes = frame.detectedMeshes, planes = frame.detectedPlanes;
+  const nm = meshes ? meshes.size : 0, np = planes ? planes.size : 0;
+  if (nm !== scanInfo.meshes || np !== scanInfo.planes) { scanInfo.meshes = nm; scanInfo.planes = np; hudDirty = true; }
+  const useMeshes = nm > 0;
+  const set = useMeshes ? meshes : planes;
+  let changed = false;
+  if (set) {
+    for (const o of set) {
+      if (scanCache.get(o) !== o.lastChangedTime) { scanCache.set(o, o.lastChangedTime); changed = true; }
+    }
+  }
+  for (const o of [...scanCache.keys()]) {
+    if (!set || !set.has(o)) { scanCache.delete(o); changed = true; }
+  }
+  if (changed) scanDirtyAt = now;
+  // Data there but nothing built yet (e.g. earlier attempt had no poses) -> try again
+  if (!scanDirtyAt && !scanPayload && scanCache.size > 0) scanDirtyAt = now;
+  if (scanDirtyAt && now - scanDirtyAt > 800) {
+    // Not every pose is available on every frame: retry until it works
+    scanDirtyAt = buildAndSendScan(frame, ref, useMeshes) ? 0 : now;
+  }
+  // No room data after a few seconds -> launch Quest Space Setup (allowed once per session)
+  if (!captureRequested && nm === 0 && np === 0 && now - arStartedAt > 4000) requestRoomCapture(frame.session);
+}
+
+function requestRoomCapture(session) {
+  if (captureRequested) {
+    scanInfo.capture = 'Raumeinrichtung geht nur 1x pro Sitzung. Brille ab-/aufsetzen: VR verlassen & neu starten.';
+    hudDirty = true; return;
+  }
+  captureRequested = true;
+  if (typeof session.initiateRoomCapture !== 'function') {
+    scanInfo.capture = 'Dieser Browser kann die Raumeinrichtung nicht starten. Quest-Einstellungen > Raumeinrichtung nutzen.';
+    hudDirty = true; return;
+  }
+  scanInfo.capture = 'Raumeinrichtung gestartet …';
+  hudDirty = true;
+  session.initiateRoomCapture()
+    .then(() => { scanInfo.capture = 'Raumeinrichtung fertig – lade Scan …'; hudDirty = true; })
+    .catch((e) => { scanInfo.capture = 'Raumeinrichtung fehlgeschlagen: ' + (e?.message || e); hudDirty = true; });
+}
+
+// Returns true when the scan was built (or there was nothing to build), false to retry
+function buildAndSendScan(frame, ref, useMeshes) {
+  const out = [];
+  let missing = 0;
+  const M = new THREE.Matrix4(), v = new THREE.Vector3();
+  if (useMeshes) {
+    for (const m of frame.detectedMeshes) {
+      const pose = frame.getPose(m.meshSpace, ref);
+      if (!pose) { missing++; continue; }
+      if (!m.vertices || !m.indices) continue;
+      M.fromArray(pose.transform.matrix);
+      const src = m.vertices, p = new Float32Array(src.length);
+      for (let i = 0; i < src.length; i += 3) {
+        v.set(src[i], src[i + 1], src[i + 2]).applyMatrix4(M);
+        p[i] = v.x; p[i + 1] = v.y; p[i + 2] = v.z;
+      }
+      out.push({ l: m.semanticLabel || '', p: p.buffer, i: new Uint32Array(m.indices).buffer });
+    }
+  } else if (frame.detectedPlanes) {
+    for (const pl of frame.detectedPlanes) {
+      const pose = frame.getPose(pl.planeSpace, ref);
+      if (!pose) { missing++; continue; }
+      if (!pl.polygon || pl.polygon.length < 3) continue;
+      M.fromArray(pose.transform.matrix);
+      const poly = pl.polygon, p = new Float32Array(poly.length * 3), idx = [];
+      poly.forEach((pt, k) => {
+        v.set(pt.x, pt.y, pt.z).applyMatrix4(M);
+        p[k * 3] = v.x; p[k * 3 + 1] = v.y; p[k * 3 + 2] = v.z;
+      });
+      for (let k = 1; k < poly.length - 1; k++) idx.push(0, k, k + 1);
+      out.push({ l: pl.semanticLabel || '', p: p.buffer, i: new Uint32Array(idx).buffer });
+    }
+  }
+  if (missing > 0 && out.length === 0) return false;
+  if (!out.length) return true;
+  scanPayload = { t: 'scan', meshes: out };
+  buildRoom(scanPayload);
+  broadcast(scanPayload);
+  hudDirty = true;
+  return missing === 0;
+}
+
+// ---------------------------------------------------------------- XR session
+let pendingRecenter = false;
+
+async function enterXR() {
+  THREE.AudioContext.getContext().resume().catch(() => {});
+  if (!navigator.xr) { setStatus('WebXR nicht verfügbar – bitte im Meta Quest Browser öffnen.'); return; }
+  try {
+    let session;
+    if (role === 'host') {
+      session = await navigator.xr.requestSession('immersive-ar', {
+        requiredFeatures: ['local-floor'],
+        optionalFeatures: ['mesh-detection', 'plane-detection', 'hand-tracking'],
+      });
+      isAR = true;
+      arStartedAt = performance.now();
+      scanInfo.features = Array.from(session.enabledFeatures || []);
+      scanInfo.meshes = scanInfo.planes = 0; scanInfo.capture = '';
+      roomGroup.visible = hostShowMesh;
+      captureRequested = false;
+      scanCache.clear();
+      scene.background = null; scene.fog = null;
+      envGroup.visible = false;
+      selfHands.forEach((h) => { h.visible = false; });
+    } else {
+      session = await navigator.xr.requestSession('immersive-vr', {
+        requiredFeatures: ['local-floor'],
+        optionalFeatures: ['hand-tracking'],
+      });
+      pendingRecenter = true;
+    }
+    session.addEventListener('end', onXREnd);
+    await renderer.xr.setSession(session);
+    ui.menu.classList.add('hidden');
+  } catch (e) {
+    setStatus('Konnte XR nicht starten: ' + (e.message || e));
+    isAR = false;
+  }
+}
+
+function onXREnd() {
+  isAR = false;
+  scene.background = VR_BG;
+  scene.fog = new THREE.Fog(0x0d1020, 12, 40);
+  envGroup.visible = true;
+  selfHands.forEach((h) => { h.visible = true; });
+  scanCache.clear();
+  camera.position.set(0, 1.6, 0);
+  camera.quaternion.identity();
+  yaw = 0; pitch = 0;
+  ui.menu.classList.remove('hidden');
+}
+
+function recenter() {
+  if (!roomCenter) return;
+  camera.getWorldPosition(_v);
+  rig.position.x += roomCenter.x - _v.x;
+  rig.position.z += roomCenter.z - _v.z;
+}
+
+// ---------------------------------------------------------------- Input
+const prevButtons = {};
+let snapReady = true;
+const UP = new THREE.Vector3(0, 1, 0);
+const fwd = new THREE.Vector3(), right = new THREE.Vector3(), camPos = new THREE.Vector3();
+
+function handleXRInput(dt) {
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  for (const src of session.inputSources) {
+    const gp = src.gamepad;
+    if (!gp) continue;
+    const h = src.handedness;
+    const ax = gp.axes.length >= 4 ? [gp.axes[2], gp.axes[3]] : [0, 0];
+    const pressed = gp.buttons.map((b) => b.pressed);
+    const prev = prevButtons[h] || [];
+    const down = (i) => pressed[i] && !prev[i];
+    prevButtons[h] = pressed;
+
+    if (role === 'guest') {
+      if (h === 'left') moveRig(ax[0], ax[1], dt);
+      if (h === 'right') snapTurn(ax[0]);
+      if (h === 'right' && down(4)) pendingRecenter = true;   // A
+    }
+    if (role === 'host') {
+      if (h === 'left' && down(5)) { hostShowMesh = !hostShowMesh; roomGroup.visible = hostShowMesh; showHudFor(4000); } // Y
+      if (h === 'right' && down(5)) { requestRoomCapture(session); showHudFor(6000); }                                 // B
+    }
+    if (h === 'left' && down(4)) { toggleMic(); hudDirty = true; showHudFor(2500); } // X
+  }
+}
+
+function moveRig(x, y, dt) {
+  if (Math.abs(x) < 0.15) x = 0;
+  if (Math.abs(y) < 0.15) y = 0;
+  if (!x && !y) return;
+  camera.getWorldDirection(fwd);
+  fwd.y = 0; fwd.normalize();
+  right.crossVectors(fwd, UP).normalize();
+  const speed = 1.6 * dt;
+  rig.position.addScaledVector(right, x * speed).addScaledVector(fwd, -y * speed);
+}
+
+function snapTurn(x) {
+  if (Math.abs(x) < 0.3) { snapReady = true; return; }
+  if (!snapReady || Math.abs(x) < 0.75) return;
+  snapReady = false;
+  const ang = (x > 0 ? -1 : 1) * Math.PI / 6;
+  camera.getWorldPosition(camPos);
+  rig.position.sub(camPos).applyAxisAngle(UP, ang).add(camPos);
+  rig.rotateY(ang);
+}
+
+// Desktop preview controls (for testing on a PC): drag to look, WASD to move
+const keys = new Set();
+let yaw = 0, pitch = 0, dragging = false;
+addEventListener('keydown', (e) => { if (e.target.tagName !== 'INPUT') keys.add(e.code); });
+addEventListener('keyup', (e) => keys.delete(e.code));
+renderer.domElement.addEventListener('pointerdown', () => { dragging = true; });
+addEventListener('pointerup', () => { dragging = false; });
+addEventListener('pointermove', (e) => {
+  if (!dragging || renderer.xr.isPresenting) return;
+  yaw -= e.movementX * 0.004;
+  pitch = THREE.MathUtils.clamp(pitch - e.movementY * 0.004, -1.4, 1.4);
+});
+function desktopUpdate(dt) {
+  camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  const x = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+  const y = (keys.has('KeyS') ? 1 : 0) - (keys.has('KeyW') ? 1 : 0);
+  if (x || y) moveRig(x, y, dt);
+}
+
+// ---------------------------------------------------------------- Main loop
+const clock = new THREE.Clock();
+let lastSend = 0;
+
+renderer.setAnimationLoop((t, frame) => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const now = performance.now();
+
+  if (frame) {
+    handleXRInput(dt);
+    if (role === 'host' && isAR) collectScan(frame, renderer.xr.getReferenceSpace(), now);
+    const lg = gripFor('left');
+    if (lg && wrist.parent !== lg) lg.add(wrist);
+    if (!lg && wrist.parent) wrist.parent.remove(wrist);
+  } else {
+    desktopUpdate(dt);
+    if (pendingRecenter && roomCenter) { recenter(); pendingRecenter = false; }
+  }
+
+  updateTalk();
+  updateHud(now);
+  if (wristDirty && wrist.parent) drawWrist();
+  for (const a of avatars.values()) a.update(dt);
+  selfHands.forEach((h) => { h.material.color.set(myColor); });
+
+  renderer.render(scene, camera);
+
+  if (frame && pendingRecenter && roomCenter) { recenter(); pendingRecenter = false; }
+  if (myId && role && now - lastSend > 50) { sendState(); lastSend = now; }
+});
+
+// ---------------------------------------------------------------- Lobby UI
+function showLobby() {
+  setStatus('');
+  ui.start.classList.add('hidden');
+  ui.lobby.classList.remove('hidden');
+  ui.lobbyCode.textContent = roomCode;
+  ui.enter.textContent = role === 'host' ? 'Raum scannen & starten (Passthrough)' : 'In VR beitreten';
+  updatePeopleUI();
+  updateLobbyHint();
+}
+function showMenu() {
+  // Host gone: back to start screen
+  renderer.xr.getSession()?.end();
+  for (const id of [...avatars.keys()]) removePeer(id);
+  roster.clear(); clearRoom(); roomCenter = null; grid.visible = true;
+  role = null; myId = null; roomCode = null; hostConn = null;
+  peer?.destroy(); peer = null;
+  ui.menu.classList.remove('hidden');
+  ui.lobby.classList.add('hidden');
+  ui.start.classList.remove('hidden');
+  resetStartButtons();
+}
+
+function updateLobbyHint() {
+  if (role === 'host') {
+    ui.hint.textContent = scanPayload
+      ? `Raumscan aktiv (${scanPayload.meshes.length} Teile) – Gäste sehen deinen Raum.`
+      : 'Beim Start wird dein Quest-Raumscan geladen. Gibt es noch keinen, öffnet sich automatisch die Raumeinrichtung. Du siehst Passthrough, deine Gäste sehen den 3D-Scan.';
+  } else {
+    ui.hint.textContent = roomCenter
+      ? 'Raumscan empfangen. Steuerung: linker Stick laufen, rechter Stick drehen, A = in die Raummitte, X = Mikro.'
+      : 'Warte auf den Raumscan des Hosts … Du kannst schon beitreten, der Raum erscheint automatisch.';
+  }
+}
+
+function updatePeopleUI() {
+  ui.people.innerHTML = '';
+  for (const [id, p] of roster) {
+    const li = document.createElement('li');
+    const dot = document.createElement('span');
+    dot.className = 'dot'; dot.style.background = p.color;
+    const nm = document.createElement('span');
+    nm.textContent = p.name + (id === myId ? ' (du)' : '') + (id === PREFIX + roomCode ? ' 👑' : '');
+    li.append(dot, nm);
+    ui.people.appendChild(li);
+  }
+  wristDirty = true;
+  hudDirty = true;
+}
+
+ui.host.onclick = () => startHost();
+ui.join.onclick = () => startJoin();
+ui.code.addEventListener('keydown', (e) => { if (e.key === 'Enter') startJoin(); });
+ui.enter.onclick = enterXR;
+ui.mic.onclick = toggleMic;
+ui.leave.onclick = () => { peer?.destroy(); location.reload(); };
+
+// Prefill code from URL (?r=CODE) so the host can share a link
+
+// Test hook (only with ?debug in the URL): fake a room scan without a headset
+if (new URLSearchParams(location.search).has('debug')) {
+  window.__chillDebug = {
+    fakeScan(missingFirst = false) {
+      const g = new THREE.BoxGeometry(4, 2.6, 5, 8, 4, 8);
+      g.translate(0.5, 1.3, -1);
+      const mk = (geo, label) => ({
+        meshSpace: {}, vertices: new Float32Array(geo.attributes.position.array),
+        indices: new Uint32Array(geo.index.array), semanticLabel: label, lastChangedTime: 1,
+      });
+      const table = new THREE.BoxGeometry(1.2, 0.75, 0.7); table.translate(0.5, 0.375, -1.5);
+      const set = new Set([mk(g, 'global mesh'), mk(table, 'table')]);
+      let calls = 0;
+      const frame = {
+        detectedMeshes: set, detectedPlanes: new Set(), session: {},
+        getPose: () => ((missingFirst && calls++ < 2) ? null : { transform: { matrix: new THREE.Matrix4().toArray() } }),
+      };
+      const first = buildAndSendScan(frame, null, true);
+      const second = first ? true : buildAndSendScan(frame, null, true);
+      return { first, second, parts: scanPayload?.meshes.length || 0 };
+    },
+    info: () => ({ role, roster: roster.size, avatars: avatars.size, roomCenter: roomCenter && roomCenter.toArray(),
+      roomParts: roomGroup.children.length, streams: streams.size,
+      avatarVisible: [...avatars.values()].filter((a) => a.root.visible).length }),
+  };
+}
+ui.host.disabled = ui.join.disabled = false;
+window.__chillReady = true;
+const urlCode = new URLSearchParams(location.search).get('r');
+if (urlCode) ui.code.value = urlCode.toUpperCase().slice(0, 5);
+
+  </script>
+</body>
+</html>
